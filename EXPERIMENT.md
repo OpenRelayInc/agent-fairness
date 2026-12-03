@@ -89,3 +89,74 @@ comparisons.
   fairness score can coexist with higher request latency.
 - A small time scale compresses arrivals and tool gaps to raise offered load.
   Measure realistic arrival rates separately before making serving decisions.
+
+
+## Duru with a waiting-time threshold
+
+The separate step simulator adapts Duru's accepted-work accounting from
+`selectriclee/dynamo@81aeb38d7a` and adds an oldest-overdue priority rule to both
+router and engine waiting queues. Admission always respects the router cap.
+At each available slot, the oldest candidate whose total waiting age has reached
+`--wait-threshold` goes first; otherwise the highest Duru score goes first.
+Age starts at router submission and carries into the engine queue. Equal ages
+retain queue insertion order. Running requests are never preempted, and existing
+queue timeouts still apply. The threshold is not a hard latency bound: occupied
+slots or older overdue requests can delay a request beyond it.
+
+Group entitlement grows at `min(active_agents, workers / active_groups)` while
+requests wait or execute. Tool-only gaps earn no entitlement. The score is `E/W`
+after the group has accepted work; before that it uses `E / predicted_next_five_steps`.
+Only completed accepted steps add work, including work accepted before cancellation.
+Partial steps do not add work, and completion does not credit the whole turn again.
+
+The synthetic cost remains `0.08 + input_tokens / 80000 + output_tokens / 180`.
+Prefill chunks cost `new_tokens / 80000`, with the startup cost on the first chunk;
+decode steps cost `1 / 180`. The lookahead uses input length, never target output
+length. Both execution and prediction use the same synthetic costs, so this is
+an oracle estimator with no calibration error. Engine slots are non-preemptive
+and share worker capacity. This model does not capture GPU execution, batching,
+KV pressure, prefix reuse, or context-dependent decode cost.
+
+### Simulation results
+
+The November 26 run compared FCFS against Duru with a
+50-second threshold on mixed-workload seeds 42 to 51: strict router cap 8,
+4 engine slots, 144 workflows per seed, and a 60-second workflow deadline.
+
+| Metric | FCFS | Duru with 50-second threshold |
+| --- | ---: | ---: |
+| Completed workflows | 1,440 | 1,440 |
+| Completed by deadline | 552 | 716 |
+| Mean of per-seed p99 normalized slowdown | 2.780 | 1.683 |
+| Mean of per-seed p99 total waiting (s) | 44.63 | 54.66 |
+
+The mean paired slowdown reduction was 39.4%, with improvement in all ten seeds.
+The mean paired waiting increase was 27.7%, ranging from 0.5% to 76.0%; waiting
+increased in every seed. Seeds 42 to 44 had been explored previously. On the new
+seeds 45 to 51, the mean paired slowdown reduction was 39.8% and waiting increased
+by 34.6%. These are per-seed comparisons, not pooled percentiles. Percentiles
+cover successful completions only. The threshold does not guarantee a wait bound.
+
+### Reproduction
+
+`experiments/simulation-20261126/wait50-multiseed.csv` preserves the saved
+per-seed results and trace fingerprints. Its `ours` columns mean Duru with the
+50-second threshold. The reproduction script checks these results against the
+scoped implementation, including completion counts, deadlines, slowdown, waiting,
+and both capacity limits. The accompanying source hashes identify this PR's
+simulation files, which omit the other experimental policies.
+
+From the repository root, with `requirements.txt` installed:
+
+```sh
+python3.12 -W error -m unittest discover -p 'test_*.py' -v
+python3.12 experiments/simulation-20261126/reproduce.py \
+  --out results/wait50-reproduced
+shasum -a 256 -c experiments/simulation-20261126/source-sha256.txt
+```
+
+Output request CSVs separate router waiting, engine waiting, total waiting, and
+accepted work. For unfinished requests, waiting is observed through termination
+or the simulation horizon. Summaries use successful-completion percentiles, so
+inspect outcome counts alongside latency. These synthetic results do not
+establish deployment performance.

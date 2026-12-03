@@ -26,6 +26,23 @@ seed 42, both queueing policies complete all 144 workflows. Fairness improves
 p99 normalized slowdown while increasing p99 request wait. These timings come
 from the simulated engine.
 
+## Duru with a waiting-time threshold
+
+`simulate_duru.py` compares FCFS with Duru accepted-step accounting and an
+oldest-overdue priority override. The router admission cap stays strict. Once a
+request's total waiting age reaches the threshold, the oldest overdue candidate
+gets the next available slot in either queue. Executing requests continue;
+the threshold is a priority rule, not a guaranteed latency bound.
+
+```sh
+python3.12 simulate_duru.py --scenario mixed --seed 42 --engine-capacity 4 \
+  --wait-threshold 50 --out results/duru-wait50
+```
+
+The CLI defaults to a 50-second threshold. The supplied mixed workload has a
+router cap of 8 and 4 synthetic engine slots. See [the experiment guide](EXPERIMENT.md#duru-with-a-waiting-time-threshold)
+for the ten-seed results, cost model, and reproduction commands.
+
 ## Run the loopback tests
 
 ```sh
